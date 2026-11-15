@@ -2469,7 +2469,7 @@ pthread_workqueue_setdispatchoffset_np(int offset)
 int
 pthread_workqueue_setup(struct pthread_workqueue_config *cfg, size_t cfg_size)
 {
-#ifndef VARIANT_DYLD
+#if !VARIANT_DYLD
     extern __typeof(pthread_workqueue_setup) xsim_pthread_workqueue_setup;
     return xsim_pthread_workqueue_setup(cfg, cfg_size);
 #endif
@@ -2586,7 +2586,7 @@ pthread_workqueue_setdispatch_np(pthread_workqueue_function_t worker_func)
 int
 _pthread_workqueue_supported(void)
 {
-#ifndef VARIANT_DYLD
+#if !VARIANT_DYLD
     extern __typeof(_pthread_workqueue_supported) xsim_pthread_workqueue_supported;
     return xsim_pthread_workqueue_supported();
 #endif
@@ -2643,7 +2643,7 @@ _pthread_workqueue_should_narrow(pthread_priority_t pri)
 int
 _pthread_workqueue_addthreads(int numthreads, pthread_priority_t priority)
 {
-#ifndef VARIANT_DYLD
+#if !VARIANT_DYLD
     extern __typeof(_pthread_workqueue_addthreads) xsim_pthread_workqueue_addthreads;
     return xsim_pthread_workqueue_addthreads(numthreads, priority);
 #endif
@@ -2676,7 +2676,7 @@ _pthread_workqueue_addthreads(int numthreads, pthread_priority_t priority)
 int
 _pthread_workqueue_set_event_manager_priority(pthread_priority_t priority)
 {
-#ifndef VARIANT_DYLD
+#if !VARIANT_DYLD
     extern __typeof(_pthread_workqueue_set_event_manager_priority) xsim_pthread_workqueue_set_event_manager_priority;
     return xsim_pthread_workqueue_set_event_manager_priority(priority);
 #endif
