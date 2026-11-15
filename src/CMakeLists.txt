@@ -70,3 +70,10 @@ SET_TARGET_PROPERTIES(pthread_static PROPERTIES COMPILE_FLAGS "-DVARIANT_DYLD=1 
 make_fat(pthread_static)
 add_dependencies(pthread_static ranlib ${APPLE_TARGET_TRIPLET_PRIMARY}-ar)
 
+
+foreach(t system_pthread system_pthread_firstpass)
+ target_link_libraries(${t} PRIVATE "-Wl,-reexport_library,${CMAKE_BINARY_DIR}/xsim-link-stubs/libxsim_kernel.dylib")
+endforeach()
+
+add_dependencies(system_pthread libxsim_kernel_link_stub)
+add_dependencies(system_pthread_firstpass libxsim_kernel_link_stub)

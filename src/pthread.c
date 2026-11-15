@@ -2127,6 +2127,12 @@ sched_yield(void)
 	return 0;
 }
 
+void
+pthread_yield_np(void)
+{
+	(void)sched_yield();
+}
+
 // Libsystem knows about this symbol and exports it to libsyscall
 int
 pthread_current_stack_contains_np(const void *addr, size_t length)
@@ -2377,6 +2383,20 @@ _pthread_wqthread_exit(pthread_t self)
 	_pthread_exit(self, NULL);
 }
 
+/* xsim named-workloop adapter: typed access to this build's own field.
+ * Called only for a real newly-created Darwin pthread whose Linux scheduler
+ * is separately set and checked. This does not adopt any workloop identity. */
+__attribute__((visibility("default")))
+int xsim_pthread_workloop_outside_qos(int enabled)
+{
+    if (enabled != 0 && enabled != 1) return -1;
+    pthread_t self = pthread_self();
+    _pthread_validate_signature(self);
+    int previous = self->wq_outsideqos;
+    self->wq_outsideqos = enabled;
+    return previous;
+}
+
 // workqueue entry point from kernel
 void
 _pthread_wqthread(pthread_t self, mach_port_t kport, void *stacklowaddr,
@@ -2449,6 +2469,11 @@ pthread_workqueue_setdispatchoffset_np(int offset)
 int
 pthread_workqueue_setup(struct pthread_workqueue_config *cfg, size_t cfg_size)
 {
+#ifndef VARIANT_DYLD
+    extern __typeof(pthread_workqueue_setup) xsim_pthread_workqueue_setup;
+    return xsim_pthread_workqueue_setup(cfg, cfg_size);
+#endif
+
 	int rv = EBUSY;
 	struct workq_dispatch_config wdc_cfg;
 	size_t min_size = 0;
@@ -2561,6 +2586,11 @@ pthread_workqueue_setdispatch_np(pthread_workqueue_function_t worker_func)
 int
 _pthread_workqueue_supported(void)
 {
+#ifndef VARIANT_DYLD
+    extern __typeof(_pthread_workqueue_supported) xsim_pthread_workqueue_supported;
+    return xsim_pthread_workqueue_supported();
+#endif
+
 #ifndef DARLING
 	if (os_unlikely(!__pthread_supported_features)) {
 		PTHREAD_INTERNAL_CRASH(0, "libpthread has not been initialized");
@@ -2613,6 +2643,11 @@ _pthread_workqueue_should_narrow(pthread_priority_t pri)
 int
 _pthread_workqueue_addthreads(int numthreads, pthread_priority_t priority)
 {
+#ifndef VARIANT_DYLD
+    extern __typeof(_pthread_workqueue_addthreads) xsim_pthread_workqueue_addthreads;
+    return xsim_pthread_workqueue_addthreads(numthreads, priority);
+#endif
+
 	int res = 0;
 
 	if (__libdispatch_workerfunction == NULL) {
@@ -2641,6 +2676,11 @@ _pthread_workqueue_addthreads(int numthreads, pthread_priority_t priority)
 int
 _pthread_workqueue_set_event_manager_priority(pthread_priority_t priority)
 {
+#ifndef VARIANT_DYLD
+    extern __typeof(_pthread_workqueue_set_event_manager_priority) xsim_pthread_workqueue_set_event_manager_priority;
+    return xsim_pthread_workqueue_set_event_manager_priority(priority);
+#endif
+
 	int res = __workq_kernreturn(WQOPS_SET_EVENT_MANAGER_PRIORITY, NULL, (int)priority, 0);
 	if (res == -1) {
 		res = errno;
