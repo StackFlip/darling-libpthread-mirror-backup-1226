@@ -2688,6 +2688,75 @@ _pthread_workqueue_set_event_manager_priority(pthread_priority_t priority)
 	return res;
 }
 
+struct xsim_pthread_workgroup_functions {
+	int version;
+	int (*create_with_workgroup)(pthread_t *, void *, const pthread_attr_t *,
+			void *(*)(void *), void *);
+};
+
+static const struct xsim_pthread_workgroup_functions *xsim_workgroup_functions;
+
+#ifdef __LP64__
+_Static_assert(offsetof(struct xsim_pthread_workgroup_functions, create_with_workgroup) == 8,
+		"published LP64 workgroup callback ABI changed");
+#else
+_Static_assert(offsetof(struct xsim_pthread_workgroup_functions, create_with_workgroup) == 4,
+		"published ILP32 workgroup callback ABI changed");
+#endif
+
+OS_EXPORT
+void
+pthread_install_workgroup_functions_np(
+		const struct xsim_pthread_workgroup_functions *functions)
+{
+	if (!functions || functions->version != 1 || !functions->create_with_workgroup) {
+		PTHREAD_CLIENT_CRASH(functions ? functions->version : 0,
+				"Invalid workgroup function table");
+	}
+	const struct xsim_pthread_workgroup_functions *expected = NULL;
+	if (!os_atomic_cmpxchg(&xsim_workgroup_functions, expected, functions, release)) {
+		PTHREAD_CLIENT_CRASH(functions->version,
+				"Workgroup functions already installed");
+	}
+}
+
+OS_EXPORT
+int
+pthread_create_with_workgroup_np(pthread_t *thread, void *group,
+		const pthread_attr_t *attributes, void *(*start)(void *), void *context)
+{
+	const struct xsim_pthread_workgroup_functions *functions =
+			os_atomic_load(&xsim_workgroup_functions, acquire);
+	if (!functions) {
+		PTHREAD_CLIENT_CRASH(0, "Workgroup functions not installed");
+	}
+	return functions->create_with_workgroup(thread, group, attributes, start, context);
+}
+
+OS_EXPORT
+int
+_pthread_workqueue_add_cooperativethreads(int count, unsigned long priority)
+{
+#if !VARIANT_DYLD
+	extern __typeof(_pthread_workqueue_add_cooperativethreads)
+			xsim_pthread_workqueue_add_cooperativethreads;
+	return xsim_pthread_workqueue_add_cooperativethreads(count, priority);
+#else
+	(void)count;
+	(void)priority;
+	errno = ENOTSUP;
+	return -1;
+#endif
+}
+
+OS_EXPORT
+int
+_pthread_workqueue_allow_send_signals(int sig)
+{
+	errno = (sig < 1 || sig > 31) ? EINVAL : ENOTSUP;
+	return -1;
+}
+
 int
 _pthread_workloop_create(uint64_t workloop_id, uint64_t options, pthread_attr_t *attr)
 {
