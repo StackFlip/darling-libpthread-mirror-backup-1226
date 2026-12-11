@@ -72,12 +72,8 @@ add_dependencies(pthread_static ranlib ${APPLE_TARGET_TRIPLET_PRIMARY}-ar)
 
 
 foreach(t system_pthread system_pthread_firstpass)
- # Keep platform ahead of the adapter re-export, matching the control provider.
+ # Keep platform ahead of system_kernel in final pthread resolution.
  if(t STREQUAL "system_pthread")
   target_link_libraries(${t} PRIVATE platform_firstpass)
  endif()
- target_link_libraries(${t} PRIVATE "-Wl,-reexport_library,${CMAKE_BINARY_DIR}/xsim-link-stubs/libxsim_kernel.dylib")
 endforeach()
-
-add_dependencies(system_pthread libxsim_kernel_link_stub)
-add_dependencies(system_pthread_firstpass libxsim_kernel_link_stub)
