@@ -188,7 +188,7 @@ static pthread_workqueue_function_kevent_t __libdispatch_keventfunction = &__pth
 static pthread_workqueue_function_workloop_t __libdispatch_workloopfunction = &__pthread_invalid_workloopfunction;
 static int __pthread_supported_features; // supported feature set
 
-#if defined(__i386__) || defined(__x86_64__)
+#if defined(__i386__) || defined(__x86_64__) || defined(__ppc__)
 static mach_vm_address_t __pthread_stack_hint = 0xB0000000;
 #elif defined(__arm__) || defined(__arm64__)
 static mach_vm_address_t __pthread_stack_hint = 0x30000000;
@@ -2196,6 +2196,15 @@ struct frame_data {
 	frame_data_addr_t frame_addr_next;
 	frame_data_addr_t ret_addr;
 };
+#elif defined(__ppc__)
+// The linkage area of a ppc frame: the back chain, the saved condition register, and the saved link register
+typedef uintptr_t frame_data_addr_t;
+
+struct frame_data {
+	frame_data_addr_t frame_addr_next;
+	frame_data_addr_t saved_cr;
+	frame_data_addr_t ret_addr;
+};
 #else
 #error ********** Unimplemented architecture
 #endif
@@ -2436,11 +2445,15 @@ _pthread_wqthread(pthread_t self, mach_port_t kport, void *stacklowaddr,
 		(*__libdispatch_keventfunction)(&self->arg, &self->wq_nevents);
 		__workq_kernreturn(WQOPS_THREAD_KEVENT_RETURN, self->arg, self->wq_nevents, 0);
 	} else {
+		pthread_priority_t worker_priority = pp;
+		if (flags & WQ_FLAG_THREAD_COOPERATIVE) {
+			worker_priority |= _PTHREAD_PRIORITY_COOPERATIVE_FLAG;
+		}
 		self->fun = (void *(*)(void*))__libdispatch_workerfunction;
-		self->arg = (void *)(uintptr_t)pp;
+		self->arg = (void *)(uintptr_t)worker_priority;
 		self->wq_nevents = 0;
 		if (os_likely(__workq_newapi)) {
-			(*__libdispatch_workerfunction)(pp);
+			(*__libdispatch_workerfunction)(worker_priority);
 		} else {
 			_pthread_wqthread_legacy_worker_wrap(pp);
 		}
@@ -2688,54 +2701,9 @@ _pthread_workqueue_set_event_manager_priority(pthread_priority_t priority)
 	return res;
 }
 
-struct xsim_pthread_workgroup_functions {
-	int version;
-	int (*create_with_workgroup)(pthread_t *, void *, const pthread_attr_t *,
-			void *(*)(void *), void *);
-};
-
-static const struct xsim_pthread_workgroup_functions *xsim_workgroup_functions;
-
-#ifdef __LP64__
-_Static_assert(offsetof(struct xsim_pthread_workgroup_functions, create_with_workgroup) == 8,
-		"published LP64 workgroup callback ABI changed");
-#else
-_Static_assert(offsetof(struct xsim_pthread_workgroup_functions, create_with_workgroup) == 4,
-		"published ILP32 workgroup callback ABI changed");
-#endif
-
-OS_EXPORT
-void
-pthread_install_workgroup_functions_np(
-		const struct xsim_pthread_workgroup_functions *functions)
-{
-	if (!functions || functions->version != 1 || !functions->create_with_workgroup) {
-		PTHREAD_CLIENT_CRASH(functions ? functions->version : 0,
-				"Invalid workgroup function table");
-	}
-	const struct xsim_pthread_workgroup_functions *expected = NULL;
-	if (!os_atomic_cmpxchg(&xsim_workgroup_functions, expected, functions, release)) {
-		PTHREAD_CLIENT_CRASH(functions->version,
-				"Workgroup functions already installed");
-	}
-}
-
 OS_EXPORT
 int
-pthread_create_with_workgroup_np(pthread_t *thread, void *group,
-		const pthread_attr_t *attributes, void *(*start)(void *), void *context)
-{
-	const struct xsim_pthread_workgroup_functions *functions =
-			os_atomic_load(&xsim_workgroup_functions, acquire);
-	if (!functions) {
-		PTHREAD_CLIENT_CRASH(0, "Workgroup functions not installed");
-	}
-	return functions->create_with_workgroup(thread, group, attributes, start, context);
-}
-
-OS_EXPORT
-int
-_pthread_workqueue_add_cooperativethreads(int count, unsigned long priority)
+_pthread_workqueue_add_cooperativethreads(int count, pthread_priority_t priority)
 {
 #if !VARIANT_DYLD
 	extern __typeof(_pthread_workqueue_add_cooperativethreads)

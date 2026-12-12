@@ -67,8 +67,13 @@ typedef union {
 	};
 } pthread_ulock_cond_state_u;
 
+#if __BIG_ENDIAN__
+#define _PTHREAD_COND_WAITERS_INC \
+		(1ull << ((sizeof(uint64_t) - offsetof(pthread_ulock_cond_state_u, waiters) - sizeof(uint16_t)) * CHAR_BIT))
+#else
 #define _PTHREAD_COND_WAITERS_INC \
 		(1ull << (offsetof(pthread_ulock_cond_state_u, waiters) * CHAR_BIT))
+#endif
 
 OS_ALWAYS_INLINE
 static inline void
@@ -78,16 +83,30 @@ COND_GETSEQ_ADDR(pthread_cond_t *cond,
 		volatile uint32_t **c_useqcnt,
 		volatile uint32_t **c_sseqcnt)
 {
+	// The L and S words are also accessed as one 64-bit value, S in the high half: on a big endian
+	// machine the high half is the word at the lower address.
 	if (cond->misalign) {
+#if __BIG_ENDIAN__
+		*c_lseqcnt = &cond->c_seq[2];
+		*c_sseqcnt = &cond->c_seq[1];
+		*c_lsseqaddr = (volatile uint64_t *)&cond->c_seq[1];
+#else
 		*c_lseqcnt = &cond->c_seq[1];
 		*c_sseqcnt = &cond->c_seq[2];
+		*c_lsseqaddr = (volatile uint64_t *)&cond->c_seq[1];
+#endif
 		*c_useqcnt = &cond->c_seq[0];
 	} else {
+#if __BIG_ENDIAN__
+		*c_lseqcnt = &cond->c_seq[1];
+		*c_sseqcnt = &cond->c_seq[0];
+#else
 		*c_lseqcnt = &cond->c_seq[0];
 		*c_sseqcnt = &cond->c_seq[1];
+#endif
 		*c_useqcnt = &cond->c_seq[2];
+		*c_lsseqaddr = (volatile uint64_t *)&cond->c_seq[0];
 	}
-	*c_lsseqaddr = (volatile uint64_t *)*c_lseqcnt;
 }
 
 OS_ALWAYS_INLINE
@@ -98,6 +117,11 @@ _pthread_ulock_cond_state(pthread_cond_t *cond)
 }
 
 #ifndef BUILDING_VARIANT /* [ */
+
+struct pthread_cond_cancel_ctx_s {
+	pthread_cond_t *cond;
+	pthread_mutex_t *mutex;
+};
 
 static void _pthread_psynch_cond_cleanup(void *arg);
 static void _pthread_cond_updateval(pthread_cond_t *cond, pthread_mutex_t *mutex,
@@ -388,15 +412,22 @@ _pthread_psynch_cond_signal(pthread_cond_t *cond, bool broadcast,
 
 		/* validate to eliminate spurious values, race snapshots */
 		if (is_seqhigher((scntval & PTHRW_COUNT_MASK), (lcntval & PTHRW_COUNT_MASK))) {
-			/* since ucntval may be newer, just redo */
+			/* A concurrent waiter may be publishing a newer L value.  If the
+			 * impossible S > L state persists, recover the S count while
+			 * checking both words atomically. */
 			retry_count++;
 			if (retry_count > 8192) {
-				return EAGAIN;
+				uint64_t old_ls = ((uint64_t)scntval << 32) | lcntval;
+				uint32_t repaired_s = (scntval & PTHRW_BIT_MASK) |
+						(lcntval & PTHRW_COUNT_MASK);
+				uint64_t new_ls = ((uint64_t)repaired_s << 32) | lcntval;
+				os_atomic_cmpxchg(c_lsseqaddr, old_ls, new_ls, seq_cst);
+				retry_count = 0;
 			} else {
 				sched_yield();
-				retry = true;
-				continue;
 			}
+			retry = true;
+			continue;
 		} else if (is_seqhigher((ucntval & PTHRW_COUNT_MASK), (lcntval & PTHRW_COUNT_MASK))) {
 			/* since ucntval may be newer, just redo */
 			uretry_count++;
@@ -605,7 +636,7 @@ _pthread_psynch_cond_wait(pthread_cond_t *cond,
 		newval64 |= nlval;
 	} while (!os_atomic_cmpxchg(c_lsseqaddr, oldval64, newval64, seq_cst));
 
-	cond->busy = mutex;
+	os_atomic_store(&cond->busy, mutex, relaxed);
 
 	int res = _pthread_mutex_droplock(mutex, &flags, &npmtx, &mtxgen, &mtxugen);
 
@@ -625,7 +656,11 @@ _pthread_psynch_cond_wait(pthread_cond_t *cond,
 
 	// SUSv3 requires pthread_cond_wait to be a cancellation point
 	if (conforming == PTHREAD_CONFORM_UNIX03_CANCELABLE) {
-		pthread_cleanup_push(_pthread_psynch_cond_cleanup, (void *)cond);
+		struct pthread_cond_cancel_ctx_s ctx = {
+			.cond = cond,
+			.mutex = mutex,
+		};
+		pthread_cleanup_push(_pthread_psynch_cond_cleanup, &ctx);
 		updateval = __psynch_cvwait(cond, cvlsgen, ucntval, (pthread_mutex_t *)npmtx, mugen, flags, (int64_t)(then->tv_sec), (int32_t)(then->tv_nsec));
 		pthread_testcancel();
 		pthread_cleanup_pop(0);
@@ -662,11 +697,6 @@ _pthread_psynch_cond_wait(pthread_cond_t *cond,
 	return res;
 }
 
-struct pthread_ulock_cond_cancel_ctx_s {
-	pthread_cond_t *cond;
-	pthread_mutex_t *mutex;
-};
-
 static int
 _pthread_ulock_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 		const struct timespec *then, pthread_conformance_t conforming)
@@ -700,7 +730,7 @@ _pthread_ulock_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 	do {
 		const uint32_t wait_op = UL_COMPARE_AND_WAIT | ULF_NO_ERRNO;
 		if (cancelable) {
-			struct pthread_ulock_cond_cancel_ctx_s ctx = {
+			struct pthread_cond_cancel_ctx_s ctx = {
 				.cond = cond,
 				.mutex = mutex,
 			};
@@ -826,7 +856,12 @@ _pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 		}
 	}
 
-	if (!ulock && cond->busy != NULL && cond->busy != mutex) {
+	// A waiter or a signaller that brings L level with S clears busy
+	// (_pthread_cond_updateval) while this thread is here, holding no mutex, so
+	// it is read once: a clear between a NULL test and the comparison with the
+	// mutex would be taken for a wait with a different mutex.
+	pthread_mutex_t *busy = os_atomic_load(&cond->busy, relaxed);
+	if (!ulock && busy != NULL && busy != mutex) {
 		// TODO: PTHREAD_STRICT candidate
 		return EINVAL;
 	}
@@ -859,7 +894,7 @@ _pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 static void
 _pthread_ulock_cond_cleanup(void *arg)
 {
-	struct pthread_ulock_cond_cancel_ctx_s *ctx = arg;
+	struct pthread_cond_cancel_ctx_s *ctx = arg;
 	pthread_ulock_cond_state_u *state = _pthread_ulock_cond_state(ctx->cond);
 
 	(void)_pthread_ulock_cond_wait_complete(state, ctx->mutex, 0);
@@ -878,9 +913,10 @@ _pthread_ulock_cond_cleanup(void *arg)
 static void
 _pthread_psynch_cond_cleanup(void *arg)
 {
-	pthread_cond_t *cond = (pthread_cond_t *)arg;
+	struct pthread_cond_cancel_ctx_s *ctx = arg;
+	pthread_cond_t *cond = ctx->cond;
+	pthread_mutex_t *mutex = ctx->mutex;
 	pthread_t thread = pthread_self();
-	pthread_mutex_t *mutex;
 
 // 4597450: begin
 	if (!thread->canceled) {
@@ -888,17 +924,15 @@ _pthread_psynch_cond_cleanup(void *arg)
 	}
 // 4597450: end
 
-	mutex = cond->busy;
-
+	// The mutex comes from the waiter, not cond->busy: a signaller or waiter
+	// bringing L level with S may clear busy while this waiter is still in.
 	// add unlock ref to show one less waiter
 	_pthread_cond_updateval(cond, mutex, thread->cancel_error, 0);
 
 	/*
 	** Can't do anything if this fails -- we're on the way out
 	*/
-	if (mutex != NULL) {
-		(void)pthread_mutex_lock(mutex);
-	}
+	(void)pthread_mutex_lock(mutex);
 }
 
 static void
@@ -971,7 +1005,7 @@ _pthread_cond_updateval(pthread_cond_t *cond, pthread_mutex_t *mutex,
 	if (diffgen > 0) {
 		// if L == S, then reset associated mutex
 		if ((nsval & PTHRW_COUNT_MASK) == (lcntval & PTHRW_COUNT_MASK)) {
-			cond->busy = NULL;
+			os_atomic_store(&cond->busy, NULL, relaxed);
 		}
 	}
 
